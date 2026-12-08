@@ -105,6 +105,47 @@ app.Map("/agent/ws", async (HttpContext ctx) =>
     }
 });
 
+// ===== API Client jarak jauh: /c/{lab}/api/... =====
+app.Map("/c/{lab}/{**rest}", async (HttpContext ctx, string lab, string rest) =>
+{
+    if (!labIdRx.IsMatch(lab)) { await Err(ctx, 404, "Lab tidak ditemukan."); return; }
+    var expected = app.Configuration[$"Labs:{lab}:ClientToken"];
+    var supplied = Auth.TokenOf(ctx);
+    if (string.IsNullOrEmpty(expected) || !Auth.FixedEq(supplied, expected))
+    { await Err(ctx, 401, "Token client tidak valid."); return; }
+
+    var segs = (rest ?? "").Split('/');
+    var path = "/" + string.Join('/', segs);
+    if (segs.Length < 2 || segs[0] != "api" || segs.Any(x => x.Length == 0) ||
+        ClassifyClient(ctx.Request.Method, path) is null ||
+        (segs.Length == 4 && !segRx.IsMatch(segs[3])) ||
+        (segs.Length == 3 && !segRx.IsMatch(segs[2])))
+    { await Err(ctx, 404, "Endpoint client tidak tersedia."); return; }
+
+    if (path == "/api/health")
+    {
+        var online = agents.ContainsKey(lab);
+        ctx.Response.StatusCode = online ? 200 : 503;
+        await Json(ctx, online ? "{\\"ok\\":true}" : "{\\"error\\":\\"Lab tidak terhubung.\\"}");
+        return;
+    }
+    if (!agents.TryGetValue(lab, out var agent))
+    { await Err(ctx, 503, "Server guru tidak terhubung ke relay."); return; }
+
+    var maxBody = path.StartsWith("/api/screens/", StringComparison.Ordinal) ? 2 * 1024 * 1024 : 256 * 1024;
+    var body = await ReadLimited(ctx.Request.Body, maxBody);
+    if (body is null) { await Err(ctx, 413, "Data terlalu besar."); return; }
+
+    var encPath = "/" + string.Join('/', segs.Select(Uri.EscapeDataString));
+    var reply = await agent.ForwardAsync(ctx.Request.Method, encPath, ctx.Request.QueryString.Value ?? "",
+        ctx.Request.ContentType ?? "application/json", body);
+    ctx.Response.StatusCode = reply.Status;
+    ctx.Response.ContentType = reply.ContentType;
+    ctx.Response.Headers["Cache-Control"] = "no-store";
+    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    await ctx.Response.Body.WriteAsync(reply.Body);
+});
+
 // ===== API jarak jauh: /l/{lab}/api/... =====
 app.Map("/l/{lab}/{**rest}", async (HttpContext ctx, string lab, string rest) =>
 {
@@ -181,6 +222,15 @@ static string? Classify(string method, string path)
         if (path == "/api/commands") return "control";
         if (path.StartsWith("/api/control/") && depth == 3) return "control";
     }
+    return null;
+}
+
+static string? ClassifyClient(string method, string path)
+{
+    if (method == "GET" && (path == "/api/health" || path == "/api/commands/next")) return "client";
+    if (method == "POST" && path == "/api/heartbeat") return "client";
+    if (method == "POST" && System.Text.RegularExpressions.Regex.IsMatch(path, @"^/api/commands/[A-Za-z0-9_-]{1,80}/result\\z")) return "client";
+    if (method == "POST" && System.Text.RegularExpressions.Regex.IsMatch(path, @"^/api/screens/[A-Za-z0-9._%~-]{1,80}\\z")) return "client";
     return null;
 }
 
