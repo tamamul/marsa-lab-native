@@ -126,7 +126,7 @@ app.Map("/c/{lab}/{**rest}", async (HttpContext ctx, string lab, string rest) =>
     {
         var online = agents.ContainsKey(lab);
         ctx.Response.StatusCode = online ? 200 : 503;
-        await Json(ctx, online ? "{\\"ok\\":true}" : "{\\"error\\":\\"Lab tidak terhubung.\\"}");
+                await Json(ctx, online ? "{\"ok\":true}" : "{\"error\":\"Lab tidak terhubung.\"}");
         return;
     }
     if (!agents.TryGetValue(lab, out var agent))
