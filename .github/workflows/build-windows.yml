@@ -1,4 +1,3 @@
-
 name: Build MARSA-Lab Windows
 
 on:
@@ -13,6 +12,7 @@ on:
     branches:
       - main
       - feature/remote-client
+      - feature/standalone-relay
     paths:
       - 'src/**'
       - '.github/workflows/build-windows.yml'
@@ -62,7 +62,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path .\src\out | Out-Null
           Compress-Archive -Path .\dist\gateway\* -DestinationPath .\src\out\MarsaLab-Gateway-linux.zip -Force
-          
+
       - name: Buat installer
         shell: pwsh
         run: |
