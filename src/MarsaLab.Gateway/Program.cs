@@ -229,8 +229,8 @@ static string? ClassifyClient(string method, string path)
 {
     if (method == "GET" && (path == "/api/health" || path == "/api/commands/next")) return "client";
     if (method == "POST" && path == "/api/heartbeat") return "client";
-    if (method == "POST" && System.Text.RegularExpressions.Regex.IsMatch(path, @"^/api/commands/[A-Za-z0-9_-]{1,80}/result\\z")) return "client";
-    if (method == "POST" && System.Text.RegularExpressions.Regex.IsMatch(path, @"^/api/screens/[A-Za-z0-9._%~-]{1,80}\\z")) return "client";
+    if (method == "POST" && System.Text.RegularExpressions.Regex.IsMatch(path, @"^/api/commands/[A-Za-z0-9_-]{1,80}/result\z")) return "client";
+    if (method == "POST" && System.Text.RegularExpressions.Regex.IsMatch(path, @"^/api/screens/[A-Za-z0-9._%~-]{1,80}\z")) return "client";
     return null;
 }
 
