@@ -125,8 +125,8 @@ app.Map("/c/{lab}/{**rest}", async (HttpContext ctx, string lab, string rest) =>
 
     if (standalone.Enabled(lab))
     {
-        var maxBody = path.StartsWith("/api/screens/", StringComparison.Ordinal) ? 2 * 1024 * 1024 : 256 * 1024;
-        var standaloneBody = await ReadLimited(ctx.Request.Body, maxBody);
+        var standaloneMaxBody = path.StartsWith("/api/screens/", StringComparison.Ordinal) ? 2 * 1024 * 1024 : 256 * 1024;
+        var standaloneBody = await ReadLimited(ctx.Request.Body, standaloneMaxBody);
         if (standaloneBody is null) { await Err(ctx, 413, "Data terlalu besar."); return; }
         var standaloneReply = standalone.HandleClient(lab, ctx.Request.Method, path,
             ctx.Request.Query, standaloneBody, Ip(ctx));
