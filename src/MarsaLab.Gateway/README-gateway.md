@@ -32,6 +32,15 @@ Berkas dan tugas TIDAK diteruskan.
 7. Uji: buka https://relay.marsa9.com , login, lalu cek apakah lab tampil "online" setelah
    server guru dikonfigurasi (bagian Relay di appsettings.json server guru).
 
+## Remote Client (laptop siswa di luar lab)
+
+Remote Client memakai jalur terpisah dan token client; aplikasi Client lama tetap memakai URL server lokal seperti sebelumnya.
+
+1. Pastikan `Labs:lab1:ClientToken` di `gateway.json` sama persis dengan `Lab:ClientToken` pada `appsettings.json` MARSA Lab Guru. Gunakan token client, bukan token admin.
+2. Pastikan konektor Relay pada server Guru tetap aktif dan terhubung ke `wss://relay.marsa9.com/agent/ws`.
+3. Saat memasang `MarsaLab-RemoteClient-Setup.exe`, isi URL `https://relay.marsa9.com/c/lab1` dan token client yang sama.
+4. Remote Client mengirim heartbeat, menerima antrean perintah, mengirim hasil perintah, dan mengirim tangkapan layar melalui Gateway. Tidak perlu membuka port masuk di jaringan rumah siswa.
+
 ## Berkas penting
 - gateway.json  : kunci lab + akun (hash). Ubah tanpa restart (dibaca ulang otomatis).
 - audit.log     : catatan login, perintah, dan sesi kontrol (siapa, kapan, PC mana).

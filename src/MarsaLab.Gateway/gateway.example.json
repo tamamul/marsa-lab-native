@@ -1,7 +1,7 @@
 {
   "Port": 5090,
   "Labs": {
-    "lab1": { "Name": "Lab Komputer 1", "Key": "ISI_DENGAN_HASIL_PERINTAH_newkey" }
+    "lab1": { "Name": "Lab Komputer 1", "Key": "ISI_DENGAN_HASIL_PERINTAH_newkey", "ClientToken": "TOKEN_CLIENT_SAMA_DENGAN_GURU" }
   },
   "Users": [
     { "Name": "guru1", "Role": "controller", "Hash": "ISI_DENGAN_HASIL_PERINTAH_hash" },

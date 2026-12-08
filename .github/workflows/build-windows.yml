@@ -3,12 +3,19 @@ name: Build MARSA-Lab Windows
 
 on:
   workflow_dispatch:
+  pull_request:
     branches:
       - main
     paths:
       - 'src/**'
       - '.github/workflows/build-windows.yml'
-      - 'installer/**'
+  push:
+    branches:
+      - main
+      - feature/remote-client
+    paths:
+      - 'src/**'
+      - '.github/workflows/build-windows.yml'
 
 permissions:
   contents: read
@@ -34,6 +41,9 @@ jobs:
 
       - name: Build Client
         run: dotnet publish .\src\MarsaLab.Client\MarsaLab.Client.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o .\dist\client
+
+      - name: Build Remote Client
+        run: dotnet publish .\src\MarsaLab.RemoteClient\MarsaLab.RemoteClient.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o .\dist\remote-client
 
       - name: Build Gateway (Linux)
         run: dotnet publish .\src\MarsaLab.Gateway\MarsaLab.Gateway.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o .\dist\gateway
@@ -61,6 +71,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & $iscc "/DAppVersion=1.0.${{ github.run_number }}" src\installer\client.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $iscc "/DAppVersion=1.0.${{ github.run_number }}" src\installer\remote-client.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Simpan hasil build
         uses: actions/upload-artifact@v4
@@ -69,5 +81,6 @@ jobs:
           path: |
             src/out/MarsaLab-Guru-Setup.exe
             src/out/MarsaLab-Client-Setup.exe
+            src/out/MarsaLab-RemoteClient-Setup.exe
             src/out/MarsaLab-Gateway-linux.zip
           retention-days: 14

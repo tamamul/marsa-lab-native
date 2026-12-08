@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 /// </summary>
 public sealed class RelayConnector : BackgroundService
 {
-    readonly string url, labId, key, adminToken;
+    readonly string url, labId, key, adminToken, clientToken;
     readonly HttpClient local;
 
     // Daftar putih jalur: hanya monitor dan kontrol. Berkas/tugas TIDAK pernah diteruskan.
@@ -19,6 +19,7 @@ public sealed class RelayConnector : BackgroundService
     const string Id = @"[A-Za-z0-9_-][A-Za-z0-9._%~-]{0,79}";
     static readonly Regex GetOk = new(@"^/api/(health|clients|summary|commands/recent|screens)\z|^/api/screens/" + Id + @"\z", RegexOptions.Compiled);
     static readonly Regex PostOk = new(@"^/api/(commands|watch)\z|^/api/control/" + Id + @"\z", RegexOptions.Compiled);
+    static readonly Regex ClientPostOk = new(@"^/api/heartbeat\z|^/api/commands/" + Id + @"/result\z|^/api/screens/" + Id + @"\z", RegexOptions.Compiled);
 
     public RelayConnector(IConfiguration cfg)
     {
@@ -26,6 +27,7 @@ public sealed class RelayConnector : BackgroundService
         labId = (cfg["Relay:LabId"] ?? "").Trim();
         key = (cfg["Relay:Key"] ?? "").Trim();
         adminToken = cfg["Lab:Token"] ?? "";
+        clientToken = cfg["Lab:ClientToken"] ?? "";
         var port = cfg.GetValue("Lab:Port", 5080);
         local = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}"), Timeout = TimeSpan.FromSeconds(20) };
     }
@@ -71,7 +73,7 @@ public sealed class RelayConnector : BackgroundService
                 r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), stop);
                 if (r.MessageType == WebSocketMessageType.Close) return;
                 ms.Write(buf, 0, r.Count);
-                if (ms.Length > 2_000_000) return; // permintaan normal jauh lebih kecil
+                if (ms.Length > 3_000_000) return; // batas frame client remote termasuk tangkapan layar
             } while (!r.EndOfMessage);
             if (r.MessageType != WebSocketMessageType.Binary) continue;
 
@@ -99,11 +101,14 @@ public sealed class RelayConnector : BackgroundService
             var query = h.TryGetProperty("query", out var q) ? q.GetString() ?? "" : "";
             var ct = h.TryGetProperty("ct", out var c) ? c.GetString() : null;
 
-            var allowed = method == "GET" ? GetOk.IsMatch(path) : method == "POST" && PostOk.IsMatch(path);
+            var clientRoute = (method == "GET" && path == "/api/commands/next") || (method == "POST" && ClientPostOk.IsMatch(path));
+            var allowed = clientRoute || (method == "GET" ? GetOk.IsMatch(path) : method == "POST" && PostOk.IsMatch(path));
             if (!allowed || query.Any(ch => ch < 32)) return Pack(id, 403, "{\"error\":\"Jalur tidak diizinkan.\"}");
 
             using var req = new HttpRequestMessage(new HttpMethod(method), path + query);
-            req.Headers.Add("X-Marsa-Token", adminToken);
+            var forwardToken = clientRoute ? clientToken : adminToken;
+            if (string.IsNullOrWhiteSpace(forwardToken)) return Pack(id, 503, "{\"error\":\"Token client belum dikonfigurasi.\"}");
+            req.Headers.Add("X-Marsa-Token", forwardToken);
             if (method == "POST")
             {
                 req.Content = new ByteArrayContent(body);
