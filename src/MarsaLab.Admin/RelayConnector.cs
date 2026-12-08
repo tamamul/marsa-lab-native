@@ -103,11 +103,11 @@ public sealed class RelayConnector : BackgroundService
 
             var clientRoute = (method == "GET" && path == "/api/commands/next") || (method == "POST" && ClientPostOk.IsMatch(path));
             var allowed = clientRoute || (method == "GET" ? GetOk.IsMatch(path) : method == "POST" && PostOk.IsMatch(path));
-            if (!allowed || query.Any(ch => ch < 32)) return Pack(id, 403, "{\\"error\\":\\"Jalur tidak diizinkan.\\"}");
+            if (!allowed || query.Any(ch => ch < 32)) return Pack(id, 403, "{\"error\":\"Jalur tidak diizinkan.\"}");
 
             using var req = new HttpRequestMessage(new HttpMethod(method), path + query);
             var forwardToken = clientRoute ? clientToken : adminToken;
-            if (string.IsNullOrWhiteSpace(forwardToken)) return Pack(id, 503, "{\\"error\\":\\"Token client belum dikonfigurasi.\\"}");
+            if (string.IsNullOrWhiteSpace(forwardToken)) return Pack(id, 503, "{\"error\":\"Token client belum dikonfigurasi.\"}");
             req.Headers.Add("X-Marsa-Token", forwardToken);
             if (method == "POST")
             {
