@@ -32,6 +32,9 @@ public sealed class StandaloneRelayStore
         var state = GetState(lab);
         lock (state.Sync)
         {
+            if (method == "GET" && path == "/api/health")
+                return Json(200, new { ok = true, mode = "standalone" });
+
             if (method == "POST" && path == "/api/heartbeat")
             {
                 var req = Deserialize<HeartbeatRequest>(body);
@@ -63,7 +66,9 @@ public sealed class StandaloneRelayStore
 
             if (method == "POST" && path.StartsWith("/api/commands/", StringComparison.Ordinal) && path.EndsWith("/result", StringComparison.Ordinal))
             {
-                var id = path["/api/commands/".Length..^"/result".Length];
+                const string prefix = "/api/commands/";
+                const string suffix = "/result";
+                var id = path.Substring(prefix.Length, path.Length - prefix.Length - suffix.Length);
                 var req = Deserialize<CommandResultRequest>(body);
                 if (req is null || string.IsNullOrWhiteSpace(req.ClientId)) return Json(400, new { error = "Hasil perintah tidak valid." });
                 if (!state.Commands.TryGetValue(id, out var old) ||
