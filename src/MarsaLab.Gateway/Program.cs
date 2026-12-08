@@ -29,6 +29,7 @@ var app = builder.Build();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 
 var agents = new ConcurrentDictionary<string, Agent>();
+var standalone = new StandaloneRelayStore(app.Configuration, Path.Combine(AppContext.BaseDirectory, "data"));
 var sessions = new ConcurrentDictionary<string, Session>();
 var fails = new ConcurrentDictionary<string, Fail>();
 var lastControlLog = new ConcurrentDictionary<string, DateTime>();
@@ -77,7 +78,7 @@ app.MapGet("/auth/labs", (HttpContext ctx) =>
 {
     if (Auth.Get(ctx, sessions) is null) return Results.Json(new { error = "Belum login." }, statusCode: 401);
     var labs = app.Configuration.GetSection("Labs").GetChildren()
-        .Select(c => new { id = c.Key, name = c["Name"] ?? c.Key, online = agents.ContainsKey(c.Key) }).ToArray();
+        .Select(c => new { id = c.Key, name = c["Name"] ?? c.Key, online = agents.ContainsKey(c.Key) || standalone.IsLabOnline(c.Key) }).ToArray();
     return Results.Json(labs);
 });
 
@@ -122,11 +123,26 @@ app.Map("/c/{lab}/{**rest}", async (HttpContext ctx, string lab, string rest) =>
         (segs.Length == 3 && !segRx.IsMatch(segs[2])))
     { await Err(ctx, 404, "Endpoint client tidak tersedia."); return; }
 
+    if (standalone.Enabled(lab))
+    {
+        var maxBody = path.StartsWith("/api/screens/", StringComparison.Ordinal) ? 2 * 1024 * 1024 : 256 * 1024;
+        var standaloneBody = await ReadLimited(ctx.Request.Body, maxBody);
+        if (standaloneBody is null) { await Err(ctx, 413, "Data terlalu besar."); return; }
+        var standaloneReply = standalone.HandleClient(lab, ctx.Request.Method, path,
+            ctx.Request.Query, standaloneBody, Ip(ctx));
+        ctx.Response.StatusCode = standaloneReply.Status;
+        ctx.Response.ContentType = standaloneReply.ContentType;
+        ctx.Response.Headers["Cache-Control"] = "no-store";
+        ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        await ctx.Response.Body.WriteAsync(standaloneReply.Body);
+        return;
+    }
+
     if (path == "/api/health")
     {
         var online = agents.ContainsKey(lab);
         ctx.Response.StatusCode = online ? 200 : 503;
-                await Json(ctx, online ? "{\"ok\":true}" : "{\"error\":\"Lab tidak terhubung.\"}");
+        await Json(ctx, online ? "{\"ok\":true}" : "{\"error\":\"Lab tidak terhubung.\"}");
         return;
     }
     if (!agents.TryGetValue(lab, out var agent))
@@ -160,6 +176,22 @@ app.Map("/l/{lab}/{**rest}", async (HttpContext ctx, string lab, string rest) =>
     { await Err(ctx, 404, "Tidak tersedia lewat jarak jauh."); return; }
     if (kind == "control" && s.Role != "controller")
     { await Err(ctx, 403, "Peran Anda hanya boleh memantau."); return; }
+
+    if (standalone.Enabled(lab))
+    {
+        var standaloneBody = await ReadLimited(ctx.Request.Body, 256 * 1024);
+        if (standaloneBody is null) { await Err(ctx, 413, "Permintaan terlalu besar."); return; }
+        var standaloneReply = standalone.HandleAdmin(lab, ctx.Request.Method, path,
+            ctx.Request.Query, standaloneBody);
+        if (kind == "control")
+            Audit(s.User, s.Role, lab, "KONTROL", path, standaloneReply.Status, null);
+        ctx.Response.StatusCode = standaloneReply.Status;
+        ctx.Response.ContentType = standaloneReply.ContentType;
+        ctx.Response.Headers["Cache-Control"] = "no-store";
+        ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        await ctx.Response.Body.WriteAsync(standaloneReply.Body);
+        return;
+    }
 
     agents.TryGetValue(lab, out var agent);
     if (path == "/api/health")
