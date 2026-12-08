@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 /// </summary>
 public sealed class RelayConnector : BackgroundService
 {
-    readonly string url, labId, key, adminToken;
+    readonly string url, labId, key, adminToken, clientToken;
     readonly HttpClient local;
 
     // Daftar putih jalur: hanya monitor dan kontrol. Berkas/tugas TIDAK pernah diteruskan.
@@ -25,7 +25,7 @@ public sealed class RelayConnector : BackgroundService
         url = (cfg["Relay:Url"] ?? "").Trim().TrimEnd('/');
         labId = (cfg["Relay:LabId"] ?? "").Trim();
         key = (cfg["Relay:Key"] ?? "").Trim();
-        adminToken = cfg["Lab:Token"] ?? "";
+        adminToken = cfg["Lab:Token"] ?? "";\n        clientToken = cfg["Lab:ClientToken"] ?? "";
         var port = cfg.GetValue("Lab:Port", 5080);
         local = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}"), Timeout = TimeSpan.FromSeconds(20) };
     }
