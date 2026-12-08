@@ -73,7 +73,7 @@ public sealed class RelayConnector : BackgroundService
                 r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), stop);
                 if (r.MessageType == WebSocketMessageType.Close) return;
                 ms.Write(buf, 0, r.Count);
-                if (ms.Length > 2_000_000) return; // permintaan normal jauh lebih kecil
+                if (ms.Length > 3_000_000) return; // batas frame client remote termasuk tangkapan layar
             } while (!r.EndOfMessage);
             if (r.MessageType != WebSocketMessageType.Binary) continue;
 
