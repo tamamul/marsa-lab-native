@@ -11,6 +11,32 @@ var configPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
 if (!File.Exists(configPath)) { Console.WriteLine($"Konfigurasi tidak ditemukan: {configPath}"); return; }
 var config = JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(configPath), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
 if (config is null || string.IsNullOrWhiteSpace(config.ServerUrl) || string.IsNullOrWhiteSpace(config.Token) || config.Token == "GANTI_TOKEN_LAB_INI") { Console.WriteLine("Atur ServerUrl dan Token di appsettings.json."); return; }
+var journalDirectory = Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+    "MarsaLab", "RemoteClient");
+Directory.CreateDirectory(journalDirectory);
+
+FileStream processLock;
+try
+{
+    processLock = new FileStream(
+        Path.Combine(journalDirectory, "instance.lock"),
+        FileMode.OpenOrCreate,
+        FileAccess.ReadWrite,
+        FileShare.None);
+}
+catch (IOException)
+{
+    Console.WriteLine("Remote Client sudah berjalan. Proses kedua dihentikan.");
+    return;
+}
+catch (UnauthorizedAccessException ex)
+{
+    Console.WriteLine($"Tidak dapat mengakses folder Remote Client: {ex.Message}");
+    return;
+}
+using var processLockHandle = processLock;
+
 var clientId = string.IsNullOrWhiteSpace(config.ClientId) ? Environment.MachineName : config.ClientId.Trim();
 using var http = new HttpClient { BaseAddress = new Uri(config.ServerUrl.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(5) };
 http.DefaultRequestHeaders.Add("X-Marsa-Token", config.Token);
@@ -21,10 +47,12 @@ Console.WriteLine("Jalankan di sesi pengguna Windows agar fitur kunci layar dan 
 using var stop = new CancellationTokenSource();
 if (OperatingSystem.IsWindows()) Native.SetProcessDPIAware();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
+var journal = new CommandJournal();
 while (!stop.IsCancellationRequested)
 {
     try
     {
+        await RetryPendingReports(journal, http, clientId, stop.Token);
         using var heartbeat = await http.PostAsJsonAsync("api/heartbeat", new HeartbeatRequest(clientId, Environment.MachineName), stop.Token);
         if (!heartbeat.IsSuccessStatusCode) Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Heartbeat ditolak: {(int)heartbeat.StatusCode}");
 		else if (OperatingSystem.IsWindows())
@@ -37,7 +65,7 @@ while (!stop.IsCancellationRequested)
         if (response.IsSuccessStatusCode)
         {
             var list = await response.Content.ReadFromJsonAsync<List<LabCommand>>(cancellationToken: stop.Token) ?? [];
-            foreach (var command in list) await ExecuteCommand(command, http, clientId, stop.Token);
+            foreach (var command in list) await ProcessCommand(command, journal, http, clientId, stop.Token);
         }
     }
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
@@ -45,7 +73,7 @@ while (!stop.IsCancellationRequested)
     try { await Task.Delay(TimeSpan.FromSeconds(delay), stop.Token); } catch (OperationCanceledException) { break; }
 }
 
-static async Task ExecuteCommand(LabCommand command, HttpClient http, string clientId, CancellationToken ct)
+static (bool Success, string Result) ExecuteCommand(LabCommand command, Uri baseAddress)
 {
     var success = false; string result;
     try
@@ -79,7 +107,7 @@ static async Task ExecuteCommand(LabCommand command, HttpClient http, string cli
                 result = "Shutdown/restart terjadwal dibatalkan."; success = true; break;
             case "open-share":
    		 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Fitur ini hanya untuk Windows.");
-		    var shareUrl = new Uri(http.BaseAddress!, "siswa.html").ToString();
+		    var shareUrl = new Uri(baseAddress, "siswa.html").ToString();
  		   Process.Start(new ProcessStartInfo(shareUrl) { UseShellExecute = true });
 		    result = "Halaman tugas dibuka di browser."; success = true; break;
 case "open-url":
@@ -93,10 +121,77 @@ case "open-url":
         }
     }
     catch (Exception ex) { result = ex.Message; }
-    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {command.Type}: {(success ? "OK" : "GAGAL")} - {result}");
-    try { using var ack = await http.PostAsJsonAsync($"api/commands/{command.Id}/result", new CommandResultRequest(clientId, success, result), ct); }
-    catch (Exception ex) { Console.WriteLine($"Gagal mengirim hasil perintah: {ex.Message}"); }
+    return (success, result);
 }
+
+static async Task ProcessCommand(
+    LabCommand command,
+    CommandJournal journal,
+    HttpClient http,
+    string clientId,
+    CancellationToken ct)
+{
+    if (!journal.TryBegin(command.Id))
+    {
+        Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {command.Id}: sudah tercatat atau journal gagal disimpan; tidak dieksekusi ulang.");
+        return;
+    }
+
+    var (success, result) = ExecuteCommand(command, http.BaseAddress!);
+    var saved = journal.Complete(command.Id, success, result);
+
+    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {command.Type}: {(success ? "OK" : "GAGAL")} - {result}");
+    if (!saved)
+        Console.WriteLine("Hasil belum tersimpan ke disk; akan dicoba lagi.");
+
+    await RetryPendingReports(journal, http, clientId, ct);
+}
+
+static async Task RetryPendingReports(
+    CommandJournal journal,
+    HttpClient http,
+    string clientId,
+    CancellationToken ct)
+{
+    var pending = journal.PendingReports();
+    if (pending.Length == 0) return;
+
+    if (!journal.EnsureSaved())
+    {
+        Console.WriteLine("Journal belum tersimpan; laporan ditunda.");
+        return;
+    }
+
+    foreach (var entry in pending)
+    {
+        try
+        {
+            using var ack = await http.PostAsJsonAsync(
+                $"api/commands/{entry.Id}/result",
+                new CommandResultRequest(clientId, entry.Success, entry.Result),
+                ct);
+
+            if (ack.IsSuccessStatusCode)
+            {
+                journal.MarkReported(entry.Id);
+                Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Laporan {entry.Id} diterima Gateway.");
+            }
+            else
+            {
+                Console.WriteLine($"Laporan {entry.Id} belum diterima Gateway: HTTP {(int)ack.StatusCode}");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Gagal mengirim laporan {entry.Id}: {ex.Message}");
+        }
+    }
+}
+
 static (int ExitCode, string Output) RunProcess(string file, string args)
 {
     using var p = new Process { StartInfo = new ProcessStartInfo(file, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true } };

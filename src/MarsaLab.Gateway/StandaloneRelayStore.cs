@@ -46,7 +46,6 @@ public sealed class StandaloneRelayStore
                 var id = req.ClientId.Trim();
                 state.Clients[id] = new ClientStatus(id, req.ComputerName.Trim(), ip,
                     DateTimeOffset.UtcNow, "Online");
-                Save(lab, state);
                 var watch = state.Watching.TryGetValue(id, out var w) && w.UntilUtc > DateTimeOffset.UtcNow
                     ? w.Mode : null;
                 return Json(200, new { ok = true, serverTime = DateTimeOffset.UtcNow, watch });
@@ -56,12 +55,34 @@ public sealed class StandaloneRelayStore
             {
                 var id = query["clientId"].ToString().Trim();
                 if (id.Length == 0 || id.Length > 100) return Json(400, new { error = "clientId tidak valid." });
+                var now = DateTimeOffset.UtcNow;
                 var pending = state.Commands.Values
-                    .Where(c => c.ClientId.Equals(id, StringComparison.OrdinalIgnoreCase) && c.Status == "Pending")
+                    .Where(c => c.ClientId.Equals(id, StringComparison.OrdinalIgnoreCase) &&
+                        (c.Status == "Pending" ||
+                         (c.Status == "Delivered" &&
+                          (c.LeaseUntilUtc == null || c.LeaseUntilUtc <= now))))
                     .OrderBy(c => c.CreatedUtc).Take(5).ToArray();
-                foreach (var c in pending) state.Commands[c.Id] = c with { Status = "Delivered" };
-                if (pending.Length > 0) Save(lab, state);
-                return Json(200, pending);
+
+                var delivered = new List<LabCommand>();
+                foreach (var c in pending)
+                {
+                    var updated = c with
+                    {
+                        Status = "Delivered",
+                        Attempts = c.Attempts + 1,
+                        LastDeliveredUtc = now,
+                        LeaseUntilUtc = now.AddSeconds(90)
+                    };
+                    state.Commands[c.Id] = updated;
+                    delivered.Add(updated);
+                }
+
+                if (delivered.Count > 0 && !Save(lab, state))
+                {
+                    foreach (var c in pending) state.Commands[c.Id] = c;
+                    return Json(503, new { error = "Antrean gagal disimpan. Client diminta mencoba lagi." });
+                }
+                return Json(200, delivered);
             }
 
             if (method == "POST" && path.StartsWith("/api/commands/", StringComparison.Ordinal) && path.EndsWith("/result", StringComparison.Ordinal))
@@ -74,13 +95,25 @@ public sealed class StandaloneRelayStore
                 if (!state.Commands.TryGetValue(id, out var old) ||
                     !old.ClientId.Equals(req.ClientId, StringComparison.OrdinalIgnoreCase))
                     return Json(404, new { error = "Perintah tidak ditemukan." });
+
+                if (old.Status is "Berhasil" or "Gagal")
+                    return Json(200, new { ok = true, alreadyFinalized = true });
+
+                if (old.Status != "Delivered")
+                    return Json(409, new { error = "Perintah belum dikirim ke Client." });
+
                 var result = (req.Result ?? "").Trim();
                 state.Commands[id] = old with
                 {
                     Status = req.Success ? "Berhasil" : "Gagal",
-                    Result = result[..Math.Min(result.Length, 500)]
+                    Result = result[..Math.Min(result.Length, 500)],
+                    LeaseUntilUtc = null
                 };
-                Save(lab, state);
+                if (!Save(lab, state))
+                {
+                    state.Commands[id] = old;
+                    return Json(503, new { error = "Hasil gagal disimpan. Client dapat mengirim ulang." });
+                }
                 return Json(200, new { ok = true });
             }
 
@@ -159,7 +192,11 @@ public sealed class StandaloneRelayStore
                     state.Commands[command.Id] = command;
                     queued.Add(command);
                 }
-                if (queued.Count > 0) Save(lab, state);
+                if (queued.Count > 0 && !Save(lab, state))
+                {
+                    foreach (var c in queued) state.Commands.TryRemove(c.Id, out _);
+                    return Json(503, new { error = "Perintah gagal disimpan. Silakan coba kembali." });
+                }
                 return Json(200, new { ok = true, queued = queued.Count, command = type, targets = targets.Select(x => x.ComputerName).ToArray() });
             }
 
@@ -238,18 +275,23 @@ public sealed class StandaloneRelayStore
         return state;
     }
 
-    private void Save(string lab, LabState state)
+    private bool Save(string lab, LabState state)
     {
+        var temp = StatePath(lab) + ".tmp";
         try
         {
             var snapshot = new PersistedState(state.Clients.Values.ToArray(), state.Commands.Values.ToArray());
             var json = JsonSerializer.Serialize(snapshot, JsonOptions);
-            var file = StatePath(lab);
-            var temp = file + ".tmp";
             File.WriteAllText(temp, json);
-            File.Move(temp, file, true);
+            File.Move(temp, StatePath(lab), true);
+            return true;
         }
-        catch (Exception ex) { Console.Error.WriteLine($"[Standalone] Gagal menyimpan data {lab}: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[Standalone] Gagal menyimpan data {lab}: {ex.Message}");
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            return false;
+        }
     }
 
     private string StatePath(string lab) => Path.Combine(dataDirectory, $"lab-{lab}.json");
@@ -284,7 +326,17 @@ public sealed class StandaloneRelayStore
 
     private sealed record PersistedState(ClientStatus[]? Clients, LabCommand[]? Commands);
     private sealed record ClientStatus(string ClientId, string ComputerName, string IpAddress, DateTimeOffset LastSeenUtc, string Status);
-    private sealed record LabCommand(string Id, string ClientId, string Type, string Message, DateTimeOffset CreatedUtc, string Status, string Result);
+    private sealed record LabCommand(
+        string Id,
+        string ClientId,
+        string Type,
+        string Message,
+        DateTimeOffset CreatedUtc,
+        string Status,
+        string Result,
+        int Attempts = 0,
+        DateTimeOffset? LastDeliveredUtc = null,
+        DateTimeOffset? LeaseUntilUtc = null);
     private sealed record ScreenFrame(byte[] Jpeg, DateTimeOffset Utc, int Width, int Height, string Mode);
     private sealed record WatchRequest(string Mode, DateTimeOffset UntilUtc);
     private sealed record HeartbeatRequest(string ClientId, string ComputerName);
